@@ -61,6 +61,7 @@ struct poll *poll_create() {
     if (err < 0)
         return ERR_PTR(errno_map());
     poll->waiters = 0;
+    poll->has_edges = false;
     poll->notify_pipe[0] = -1;
     poll->notify_pipe[1] = -1;
     list_init(&poll->poll_fds);
@@ -187,6 +188,7 @@ int poll_add_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     poll_fd->info = info;
     poll_fd->triggered_types = 0;
     poll_fd->oneshot_fired = false;
+    poll->has_edges |= types & POLL_EDGETRIGGERED;
 
     // Link first, then refresh the (shared) host registration to the union of
     // all registrations of this description in this poll.
@@ -256,6 +258,7 @@ int poll_mod_fd(struct poll *poll, struct fd *fd, int fd_no, int types, union po
     poll_fd->types = types;
     poll_fd->info = info;
     poll_fd->triggered_types &= types;
+    poll->has_edges |= types & POLL_EDGETRIGGERED;
     poll_fd->oneshot_fired = false; // EPOLL_CTL_MOD re-arms a fired oneshot
 
     if (poll_fd_is_real(poll_fd)) {
@@ -407,6 +410,15 @@ static void poll_spin_report(struct poll *poll_, unsigned spurious,
     }
 }
 
+// What the host reports of edge-triggered members is news: it may be reported once more.
+static void poll_take_edges(struct real_poll_event *events, int count) {
+    for (int i = 0; i < count; i++) {
+        struct poll_fd *poll_fd = rpe_data(&events[i]);
+        if (poll_fd != NULL && poll_fd->poll != NULL && poll_fd->types & POLL_EDGETRIGGERED)
+            poll_fd->triggered_types &= ~rpe_events(&events[i]);
+    }
+}
+
 int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struct timespec *timeout) {
     lock(&poll_->lock);
 
@@ -420,6 +432,14 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         fcntl(poll_->notify_pipe[0], F_SETFL, O_NONBLOCK);
         fcntl(poll_->notify_pipe[1], F_SETFL, O_NONBLOCK);
         real_poll_update(&poll_->real, poll_->notify_pipe[0], POLL_READ, NULL);
+    }
+
+    // The first look below asks the members themselves, and may find what the host has still to report. That
+    // is the same news: left there, it would come again with the next wait.
+    if (poll_->has_edges) {
+        struct real_poll_event news[16];
+        struct timespec now = {0};
+        poll_take_edges(news, real_poll_wait(&poll_->real, news, sizeof(news)/sizeof(news[0]), &now));
     }
 
     // TODO this is pretty broken with regards to timeouts
@@ -612,13 +632,7 @@ int poll_wait(struct poll *poll_, poll_callback_t callback, void *context, struc
         }
 
         // dead with any edge-triggered notifications
-        for (int i = 0; i < err; i++) {
-            struct poll_fd *triggered_poll_fd = rpe_data(&e[i]);
-            if (triggered_poll_fd != NULL && triggered_poll_fd->poll != NULL &&
-                    triggered_poll_fd->types & POLL_EDGETRIGGERED) {
-                triggered_poll_fd->triggered_types &= ~rpe_events(&e[i]);
-            }
-        }
+        poll_take_edges(e, err);
 
         woke = true;
         last_n = err < 4 ? err : 4;
