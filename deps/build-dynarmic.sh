@@ -9,6 +9,13 @@ if [ ! -d "$src" ]; then
     git clone -q https://github.com/azahar-emu/dynarmic "$src"
     git -C "$src" checkout -q a4660158
     git -C "$src" submodule update -q --init --depth 1 externals/{catch,fmt,mcl,robin-map,xbyak,zycore,zydis}
+fi
+# One that was fetched before may have an older patch: that would be built without a word.
+if [ -e "$src/.git" ] && ! git -C "$src" apply --reverse --check "$here/dynarmic-indium.patch" 2> /dev/null; then
+    if [ -n "$(git -C "$src" status --porcelain --untracked-files=no --ignore-submodules=all)" ]; then
+        echo "$src has other changes than those of dynarmic-indium.patch. Move it away, and it is fetched again." >&2
+        exit 1
+    fi
     git -C "$src" apply "$here/dynarmic-indium.patch"
 fi
 cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
