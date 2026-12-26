@@ -18,6 +18,7 @@ enum dyn_reason {
     DYN_QUANTUM,        // the ticks are used up, or translations were dropped: run again
     DYN_SVC,            // pc is after the svc
     DYN_FAULT,          // addr, write; pc is the instruction's
+    DYN_MISALIGNED,     // likewise: an atomic across 16 bytes
     DYN_FETCH_FAULT,    // addr == pc
     DYN_UNDEFINED,      // pc is the instruction's
     DYN_BREAKPOINT,     // likewise

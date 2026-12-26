@@ -55,7 +55,7 @@ struct dyn_cpu final : A64::UserCallbacks {
         if (stop.reason != DYN_QUANTUM)
             return;  // the first one counts
         stop = {reason, addr, write};
-        jit->HaltExecution(reason == DYN_FAULT ? HaltReason::MemoryAbort : HaltReason::UserDefined1);
+        jit->HaltExecution(reason == DYN_FAULT || reason == DYN_MISALIGNED ? HaltReason::MemoryAbort : HaltReason::UserDefined1);
     }
 
     // The top byte of a data address is ignored (TBI, on for every Linux process).
@@ -128,8 +128,9 @@ struct dyn_cpu final : A64::UserCallbacks {
     template<typename T>
     A64::AtomicCompareExchangeResult Exchange(VAddr a, void *expected, const void *desired) {
         const std::uint64_t u = Untag(a);
-        if ((u & (kPage - 1)) + sizeof(T) > kPage) {
-            Stop(DYN_FAULT, u, true);  // an atomic across two pages: an alignment fault on hardware too
+        // Within 16 bytes these work, as on processors with FEAT_LSE2. (The host's work everywhere.)
+        if ((u & 15) + sizeof(T) > 16) {
+            Stop(DYN_MISALIGNED, u, true);
             return A64::AtomicCompareExchangeResult::Abort;
         }
         auto *p = static_cast<char *>(host.translate(owner, u & ~(kPage - 1), true));

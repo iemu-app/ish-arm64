@@ -431,6 +431,7 @@ int cpu_run_to_interrupt(struct cpu_state *cpu, struct tlb *tlb) {
             case DYN_SVC: interrupt = INT_SYSCALL; break;
             case DYN_UNDEFINED: interrupt = INT_UNDEFINED; break;
             case DYN_BREAKPOINT: interrupt = INT_BREAKPOINT; break;
+            case DYN_MISALIGNED: guest_misaligned = true; // fallthrough
             case DYN_FAULT:
             case DYN_FETCH_FAULT:
                 interrupt = INT_GPF;
