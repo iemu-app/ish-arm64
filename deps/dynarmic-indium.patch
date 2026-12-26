@@ -10,6 +10,19 @@ index b234cd26..b1593066 100644
          frontend/A64/translate/impl/load_store_exclusive.cpp
          frontend/A64/translate/impl/load_store_load_literal.cpp
          frontend/A64/translate/impl/load_store_multiple_structures.cpp
+diff --git a/src/dynarmic/backend/exception_handler_posix.cpp b/src/dynarmic/backend/exception_handler_posix.cpp
+index 2d6d6ea6..640d15ec 100644
+--- a/src/dynarmic/backend/exception_handler_posix.cpp
++++ b/src/dynarmic/backend/exception_handler_posix.cpp
+@@ -76,7 +76,7 @@ private:
+ };
+ 
+ std::mutex handler_lock;
+-std::optional<SigHandler> sig_handler;
++std::optional<SigHandler>& sig_handler = *new std::optional<SigHandler>;
+ 
+ void RegisterHandler() {
+     std::lock_guard<std::mutex> guard(handler_lock);
 diff --git a/src/dynarmic/backend/x64/a32_emit_x64.h b/src/dynarmic/backend/x64/a32_emit_x64.h
 index 3706b30a..99ce7ec0 100644
 --- a/src/dynarmic/backend/x64/a32_emit_x64.h
@@ -544,6 +557,28 @@ index b9373f79..b6bf7d5d 100644
              Optimization::DeadCodeElimination(ir_block);
          }
          if (conf.HasOptimization(OptimizationFlag::ConstProp)) {
+diff --git a/src/dynarmic/backend/x64/emit_x64_floating_point.cpp b/src/dynarmic/backend/x64/emit_x64_floating_point.cpp
+index 182c8875..5257e4de 100644
+--- a/src/dynarmic/backend/x64/emit_x64_floating_point.cpp
++++ b/src/dynarmic/backend/x64/emit_x64_floating_point.cpp
+@@ -1099,7 +1099,7 @@ static void EmitFPRound(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, siz
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+     using exact_list = mp::list<std::true_type, std::false_type>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             return std::pair{
+                 mp::lower_to_tuple_v<I>,
+@@ -1739,7 +1739,7 @@ static void EmitFPToFixed(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
+         mp::lift_value<FP::RoundingMode::TowardsZero>,
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             return std::pair{
+                 mp::lower_to_tuple_v<I>,
 diff --git a/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc b/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
 index 272b896a..3c5ca204 100644
 --- a/src/dynarmic/backend/x64/emit_x64_memory.cpp.inc
@@ -633,6 +668,104 @@ index c99980d6..38e2a50f 100644
          if constexpr (bitsize != 128) {
              code.xor_(Xbyak::Reg32{value_idx}, Xbyak::Reg32{value_idx});
          } else {
+diff --git a/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp b/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp
+index b8aa3eb6..53e8c184 100644
+--- a/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp
++++ b/src/dynarmic/backend/x64/emit_x64_vector_floating_point.cpp
+@@ -686,7 +686,7 @@ void EmitX64::EmitFPVectorFromHalf32(EmitContext& ctx, IR::Inst* inst) {
+         mp::lift_value<FP::RoundingMode::TowardsZero>,
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             return std::pair{
+                 mp::lower_to_tuple_v<I>,
+@@ -1716,7 +1716,7 @@ void EmitFPVectorRoundInt(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+     using exact_list = mp::list<std::true_type, std::false_type>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             using FPT = mcl::unsigned_integer_of_size<fsize>;  // WORKAROUND: For issue 678 on MSVC
+             return std::pair{
+@@ -1986,7 +1986,7 @@ void EmitX64::EmitFPVectorToHalf32(EmitContext& ctx, IR::Inst* inst) {
+         mp::lift_value<FP::RoundingMode::TowardsZero>,
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             return std::pair{
+                 mp::lower_to_tuple_v<I>,
+@@ -2135,7 +2135,7 @@ void EmitFPVectorToFixed(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
+         mp::lift_value<FP::RoundingMode::TowardsZero>,
+         mp::lift_value<FP::RoundingMode::ToNearest_TieAwayFromZero>>;
+ 
+-    static const auto lut = Common::GenerateLookupTableFromList(
++    static const auto& lut = Common::GenerateLookupTableFromList(
+         []<typename I>(I) {
+             using FPT = mcl::unsigned_integer_of_size<fsize>;  // WORKAROUND: For issue 678 on MSVC
+             return std::pair{
+diff --git a/src/dynarmic/backend/x64/reg_alloc.cpp b/src/dynarmic/backend/x64/reg_alloc.cpp
+index 61a3a6cd..ec1209fc 100644
+--- a/src/dynarmic/backend/x64/reg_alloc.cpp
++++ b/src/dynarmic/backend/x64/reg_alloc.cpp
+@@ -439,7 +439,7 @@ void RegAlloc::HostCall(IR::Inst* result_def,
+     constexpr std::array<HostLoc, args_count> args_hostloc = {ABI_PARAM1, ABI_PARAM2, ABI_PARAM3, ABI_PARAM4};
+     const std::array<std::optional<Argument::copyable_reference>, args_count> args = {arg0, arg1, arg2, arg3};
+ 
+-    static const std::vector<HostLoc> other_caller_save = [args_hostloc]() {
++    static const std::vector<HostLoc>& other_caller_save = *new auto([args_hostloc]() {
+         std::vector<HostLoc> ret(ABI_ALL_CALLER_SAVE.begin(), ABI_ALL_CALLER_SAVE.end());
+ 
+         ret.erase(std::find(ret.begin(), ret.end(), ABI_RETURN));
+@@ -448,7 +448,7 @@ void RegAlloc::HostCall(IR::Inst* result_def,
+         }
+ 
+         return ret;
+-    }();
++    }());
+ 
+     ScratchGpr(ABI_RETURN);
+     if (result_def) {
+diff --git a/src/dynarmic/common/lut_from_list.h b/src/dynarmic/common/lut_from_list.h
+index ed9e3dc0..1c3782ad 100644
+--- a/src/dynarmic/common/lut_from_list.h
++++ b/src/dynarmic/common/lut_from_list.h
+@@ -20,7 +20,7 @@
+ namespace Dynarmic::Common {
+ 
+ template<typename Function, typename... Values>
+-inline auto GenerateLookupTableFromList(Function f, mcl::mp::list<Values...>) {
++inline const auto& GenerateLookupTableFromList(Function f, mcl::mp::list<Values...>) {
+ #ifdef _MSC_VER
+     using PairT = std::invoke_result_t<Function, mcl::mp::head<mcl::mp::list<Values...>>>;
+ #else
+@@ -31,7 +31,8 @@ inline auto GenerateLookupTableFromList(Function f, mcl::mp::list<Values...>) {
+     static_assert(mcl::is_instance_of_template_v<std::pair, PairT>);
+ 
+     const std::initializer_list<PairT> pair_array{f(Values{})...};
+-    return MapT(pair_array.begin(), pair_array.end());
++    // Never taken down: threads may be using it until the process is gone.
++    return static_cast<const MapT&>(*new MapT(pair_array.begin(), pair_array.end()));
+ }
+ 
+ }  // namespace Dynarmic::Common
+diff --git a/src/dynarmic/common/spin_lock_x64.cpp b/src/dynarmic/common/spin_lock_x64.cpp
+index fdea94f4..35c3f759 100644
+--- a/src/dynarmic/common/spin_lock_x64.cpp
++++ b/src/dynarmic/common/spin_lock_x64.cpp
+@@ -45,7 +45,7 @@ struct SpinLockImpl {
+ };
+ 
+ std::once_flag flag;
+-SpinLockImpl impl;
++SpinLockImpl& impl = *new SpinLockImpl;
+ 
+ void SpinLockImpl::Initialize() {
+     const Xbyak::Reg64 ABI_PARAM1 = Backend::X64::HostLocToReg64(Backend::X64::ABI_PARAM1);
 diff --git a/src/dynarmic/frontend/A64/a64_ir_emitter.cpp b/src/dynarmic/frontend/A64/a64_ir_emitter.cpp
 index 3f5a70bd..b9a1530a 100644
 --- a/src/dynarmic/frontend/A64/a64_ir_emitter.cpp
@@ -673,7 +806,7 @@ index 7fc8bea7..47ca5a63 100644
      IR::U32 GetW(Reg source_reg);
      IR::U64 GetX(Reg source_reg);
 diff --git a/src/dynarmic/frontend/A64/decoder/a64.h b/src/dynarmic/frontend/A64/decoder/a64.h
-index d6f447e5..a2cd58af 100644
+index d6f447e5..9ec34232 100644
 --- a/src/dynarmic/frontend/A64/decoder/a64.h
 +++ b/src/dynarmic/frontend/A64/decoder/a64.h
 @@ -58,7 +58,7 @@ DecodeTable<V> GetDecodeTable() {
@@ -685,6 +818,16 @@ index d6f447e5..a2cd58af 100644
              const auto expect = detail::ToFastLookupIndex(matcher.GetExpected());
              const auto mask = detail::ToFastLookupIndex(matcher.GetMask());
              if ((i & mask) == expect) {
+@@ -71,7 +71,8 @@ DecodeTable<V> GetDecodeTable() {
+ 
+ template<typename V>
+ std::optional<std::reference_wrapper<const Matcher<V>>> Decode(u32 instruction) {
+-    static const auto table = GetDecodeTable<V>();
++    // Never taken down: threads may be here until the process is gone. (So are the others made with new.)
++    static const auto& table = *new auto(GetDecodeTable<V>());
+ 
+     const auto matches_instruction = [instruction](const auto& matcher) { return matcher.Matches(instruction); };
+ 
 diff --git a/src/dynarmic/frontend/A64/decoder/a64.inc b/src/dynarmic/frontend/A64/decoder/a64.inc
 index 23f8b719..5b98925b 100644
 --- a/src/dynarmic/frontend/A64/decoder/a64.inc
@@ -1438,6 +1581,19 @@ index 50af036d..9a52a8f0 100644
          || IsCoprocessorInstruction();
  }
  
+diff --git a/src/dynarmic/ir/opcodes.cpp b/src/dynarmic/ir/opcodes.cpp
+index 88a52d4f..f550b688 100644
+--- a/src/dynarmic/ir/opcodes.cpp
++++ b/src/dynarmic/ir/opcodes.cpp
+@@ -40,7 +40,7 @@ constexpr Type Cond = Type::Cond;
+ constexpr Type Table = Type::Table;
+ constexpr Type AccType = Type::AccType;
+ 
+-static const std::array opcode_info{
++static const auto& opcode_info = *new std::array{
+ #define OPCODE(name, type, ...) Meta{#name, type, {__VA_ARGS__}},
+ #define A32OPC(name, type, ...) Meta{#name, type, {__VA_ARGS__}},
+ #define A64OPC(name, type, ...) Meta{#name, type, {__VA_ARGS__}},
 diff --git a/src/dynarmic/ir/opcodes.inc b/src/dynarmic/ir/opcodes.inc
 index dd060e0a..d0d56c96 100644
 --- a/src/dynarmic/ir/opcodes.inc
