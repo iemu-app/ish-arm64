@@ -20,6 +20,7 @@
  */
 
 #include <assert.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +29,7 @@
 #ifdef ISH_JIT
 #include "asbestos/guest-arm64/jit.h"
 #endif
+#include "asbestos/guest-arm64/simd_native.h"
 #include "emu/arch/arm64/decode.h"
 #include "emu/interrupt.h"
 
@@ -312,24 +314,10 @@ extern void gadget_shll_vec_s_to_d(void);  // SHLL Vd.2D, Vn.2S, #32
 extern void gadget_shll2_vec_b_to_h(void); // SHLL2 Vd.8H, Vn.16B, #8
 extern void gadget_shll2_vec_h_to_s(void); // SHLL2 Vd.4S, Vn.8H, #16
 extern void gadget_shll2_vec_s_to_d(void); // SHLL2 Vd.2D, Vn.4S, #32
-extern void gadget_shl_imm_vec(void);      // SHL Vd, Vn, #imm (shift left immediate)
-extern void gadget_shl_imm_scalar(void);   // SHL Dd, Dn, #imm (scalar shift left immediate)
-extern void gadget_sshr_imm_vec(void);     // SSHR Vd, Vn, #imm (signed shift right immediate)
-extern void gadget_sshr_imm_scalar(void);  // SSHR Dd, Dn, #imm (scalar signed shift right)
-extern void gadget_ushr_imm_vec(void);     // USHR Vd, Vn, #imm (unsigned shift right immediate)
-extern void gadget_ushr_imm_scalar(void);  // USHR Dd, Dn, #imm (scalar unsigned shift right)
-extern void gadget_ssra_imm_vec(void);     // SSRA Vd, Vn, #imm (signed shift right and accumulate)
-extern void gadget_ssra_imm_scalar(void);  // SSRA Dd, Dn, #imm (scalar signed shift right and accumulate)
-extern void gadget_usra_imm_vec(void);     // USRA Vd, Vn, #imm (unsigned shift right and accumulate)
-extern void gadget_usra_imm_scalar(void);  // USRA Dd, Dn, #imm (scalar unsigned shift right and accumulate)
 extern void gadget_srshr_imm_vec(void);    // SRSHR Vd, Vn, #imm (signed rounding shift right)
 extern void gadget_urshr_imm_vec(void);    // URSHR Vd, Vn, #imm (unsigned rounding shift right)
 extern void gadget_srsra_imm_vec(void);    // SRSRA Vd, Vn, #imm (signed rounding shift right and accumulate)
 extern void gadget_ursra_imm_vec(void);    // URSRA Vd, Vn, #imm (unsigned rounding shift right and accumulate)
-extern void gadget_scvtf_fixpt_scalar(void);  // SCVTF Dd/Sd, Dn/Sn, #fbits (signed int to FP fixed-point)
-extern void gadget_ucvtf_fixpt_scalar(void);  // UCVTF Dd/Sd, Dn/Sn, #fbits (unsigned int to FP fixed-point)
-extern void gadget_fcvtzs_fixpt_scalar(void); // FCVTZS Dd/Sd, Dn/Sn, #fbits (FP to signed int fixed-point, SIMD)
-extern void gadget_fcvtzu_fixpt_scalar(void); // FCVTZU Dd/Sd, Dn/Sn, #fbits (FP to unsigned int fixed-point, SIMD)
 extern void gadget_fcvtzs_fixpt_gpr(void);    // FCVTZS Wd/Xd, Sn/Dn, #fbits (FP to signed int fixed-point, GPR)
 extern void gadget_fcvtzu_fixpt_gpr(void);    // FCVTZU Wd/Xd, Sn/Dn, #fbits (FP to unsigned int fixed-point, GPR)
 extern void gadget_scvtf_fixpt_gpr(void);     // SCVTF Sd/Dd, Wn/Xn, #fbits (signed int to FP fixed-point, GPR)
@@ -373,8 +361,6 @@ extern void gadget_cmhs_scalar_i64(void);     // CMHS Dd, Dn, Dm (scalar compare
 extern void gadget_cmgt_scalar_i64(void);     // CMGT Dd, Dn, Dm (scalar compare greater than)
 extern void gadget_cmge_scalar_i64(void);     // CMGE Dd, Dn, Dm (scalar compare greater or equal)
 extern void gadget_cmeq_scalar_i64(void);     // CMEQ Dd, Dn, Dm (scalar compare equal)
-extern void gadget_sri_imm_vec(void);      // SRI Vd, Vn, #imm (shift right and insert)
-extern void gadget_sli_imm_vec(void);      // SLI Vd, Vn, #imm (shift left and insert)
 extern void gadget_cmhi_vec(void);         // CMHI Vd, Vn, Vm (unsigned compare greater)
 extern void gadget_cmhs_vec(void);         // CMHS Vd, Vn, Vm (unsigned compare greater or equal)
 extern void gadget_cmeq_vec(void);         // CMEQ Vd, Vn, Vm (compare equal)
@@ -4155,7 +4141,59 @@ static int gen_dp_reg(struct gen_state *state, uint32_t insn) {
  * - STUR Qn, [Xbase, #imm]
  * - STP Qn, Qm, [Xbase, #imm]
  */
+// ---- What the host does itself (gadgets-aarch64/native.S) ----
+
+extern const uint32_t simd_native_list[], simd_native_end[];
+extern void gadget_simd_native(void);
+
+#define SIMD_NATIVE_SLOTS 16384
+static uint16_t simd_native_slots[SIMD_NATIVE_SLOTS];    // 1 + the place in the list
+static uint32_t simd_native_slot(uint32_t insn) { return insn * 0x9e3779b1u >> 18; }
+
+static void simd_native_begin(void) {
+    size_t count = (size_t) (simd_native_end - simd_native_list) / 2;
+    assert(count < SIMD_NATIVE_SLOTS / 2);
+    for (size_t i = 0; i < count; i++) {
+        uint32_t slot = simd_native_slot(simd_native_list[2 * i]);
+        while (simd_native_slots[slot])
+            slot = (slot + 1) % SIMD_NATIVE_SLOTS;
+        simd_native_slots[slot] = (uint16_t) (i + 1);
+    }
+}
+
+// Which bits are the number of Rm. Elsewhere there is something else in their place, the amount of a shift for one.
+static uint32_t simd_rm_mask(uint32_t insn) {
+    if ((insn & 0xdf000000) == 0x1e000000)      // floating point with one source: of the others none is in the list
+        return 0;
+    if ((insn & 0x8f000400) == 0x0f000000)      // by element: for a halfword the highest bit belongs to the index
+        return (insn >> 22 & 3) == 1 ? 0x0f0000 : 0x1f0000;
+    bool three = (insn & 0x8f200000) == 0x0e200000 && (insn & 0xc00) != 0x800;
+    return three ? 0x1f0000 : 0;
+}
+
+bool simd_native_find(uint32_t insn, struct simd_native *found) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, simd_native_begin);
+    uint32_t mask = simd_rm_mask(insn), wanted = (insn & ~(0x3ff | mask)) | 1 << 5 | (mask ? 2 << 16 : 0);
+    for (uint32_t slot = simd_native_slot(wanted); simd_native_slots[slot]; slot = (slot + 1) % SIMD_NATIVE_SLOTS) {
+        const uint32_t *at = simd_native_list + 2 * (simd_native_slots[slot] - 1);
+        if (*at != wanted)
+            continue;
+        *found = (struct simd_native) {at, mask};
+        return true;
+    }
+    return false;
+}
+
 static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
+    struct simd_native native;
+    if (simd_native_find(insn, &native)) {
+        gen(state, (unsigned long) gadget_simd_native);
+        gen(state, (unsigned long) native.at);
+        gen(state, (insn & 0x1f) | (insn >> 5 & 0x1f) << 8 | (insn & native.rm_mask));
+        return 1;
+    }
+
     // FMOV (immediate) - scalar floating-point immediate
     // Pattern: 0b00011110 0/1 1 0 imm8 10000 Rd
     // Mask 0xffa07fe0 ignores imm8 (bits 20-13), Rd (bits 4-0), and type (bit 22)
@@ -4235,184 +4273,6 @@ static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
         gen(state, (unsigned long) gadget_ins_gpr_to_vec_b);
         gen(state, rd | (rn << 8) | (idx << 16));
         return 1;
-    }
-
-    // SHL (vector, immediate) - shift left immediate
-    // 0 Q U 0 1 1 1 1 0 immh immb 0 1 0 1 0 1 Rn Rd  (U=0 for SHL)
-    // immh:immb encodes the shift and element size
-    // For 16B/8B (bytes): immh=0001, shift = immh:immb - 8 (0-7)
-    // For 8H/4H (halfwords): immh=001x, shift = immh:immb - 16 (0-15)
-    // For 4S/2S (words): immh=01xx, shift = immh:immb - 32 (0-31)
-    // For 2D/1D (doublewords): immh=1xxx, shift = immh:immb - 64 (0-63)
-    // Mask: 0xbf80fc00 keeps bit 31, U, bits 28-23, and opcode; Value: 0x0f005400
-    // NOTE: immh must be non-zero for SHL; immh=0 encodes MOVI/MVNI instead
-    if ((insn & 0xbf80fc00) == 0x0f005400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            // Determine element size and shift from immh
-            uint32_t esize, shift;
-            if (immh & 0x8) {           // 64-bit
-                esize = 3;
-                shift = ((immh << 3) | immb) - 64;
-            } else if (immh & 0x4) {    // 32-bit
-                esize = 2;
-                shift = ((immh << 3) | immb) - 32;
-            } else if (immh & 0x2) {    // 16-bit
-                esize = 1;
-                shift = ((immh << 3) | immb) - 16;
-            } else {                    // 8-bit (immh & 0x1)
-                esize = 0;
-                shift = ((immh << 3) | immb) - 8;
-            }
-
-            gen(state, (unsigned long) gadget_shl_imm_vec);
-            // Pack: rd | rn<<8 | shift<<16 | esize<<24 | Q<<28
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
-        // Fall through to MOVI/MVNI handler when immh=0
-    }
-
-    // USHR (vector, immediate) - unsigned shift right immediate
-    // 0 Q U 0 1 1 1 1 0 immh immb 0 0 0 0 0 1 Rn Rd  (U=1 for USHR)
-    // Mask: 0xbf80fc00, Value: 0x2f000400
-    // NOTE: immh must be non-zero for USHR; immh=0 encodes MOVI/MVNI instead
-    if ((insn & 0xbf80fc00) == 0x2f000400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        // immh=0 is not a valid shift encoding - this is MOVI/MVNI, not USHR
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = 128 - ((immh << 3) | immb);  // USHR: shift = 2*esize - imm
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = 64 - ((immh << 3) | immb);
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = 32 - ((immh << 3) | immb);
-            } else {
-                esize = 0;
-                shift = 16 - ((immh << 3) | immb);
-            }
-
-            gen(state, (unsigned long) gadget_ushr_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
-        // Fall through to MOVI/MVNI handler when immh=0
-    }
-
-    // SSHR (vector, immediate) - signed shift right immediate
-    // 0 Q U 0 1 1 1 1 0 immh immb 0 0 0 0 0 1 Rn Rd  (U=0 for SSHR)
-    // Mask: 0xbf80fc00, Value: 0x0f000400
-    // IMPORTANT: immh must be non-zero for SSHR; immh=0 encodes MOVI/MVNI instead
-    if ((insn & 0xbf80fc00) == 0x0f000400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        // immh=0 is not a valid shift encoding - this is MOVI/MVNI, not SSHR
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = 128 - ((immh << 3) | immb);
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = 64 - ((immh << 3) | immb);
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = 32 - ((immh << 3) | immb);
-            } else {
-                esize = 0;
-                shift = 16 - ((immh << 3) | immb);
-            }
-
-            gen(state, (unsigned long) gadget_sshr_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
-        // Fall through to MOVI/MVNI handler when immh=0
-    }
-
-    // USRA (vector, immediate) - unsigned shift right and accumulate
-    // 0 Q 1 0 1 1 1 1 0 immh immb 0 0 0 1 0 1 Rn Rd  (U=1, opcode=00010)
-    // Mask: 0xbf80fc00, Value: 0x2f001400
-    // NOTE: immh must be non-zero (immh=0 encodes other instructions)
-    if ((insn & 0xbf80fc00) == 0x2f001400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = 128 - ((immh << 3) | immb);
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = 64 - ((immh << 3) | immb);
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = 32 - ((immh << 3) | immb);
-            } else {
-                esize = 0;
-                shift = 16 - ((immh << 3) | immb);
-            }
-
-            gen(state, (unsigned long) gadget_usra_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
-        // Fall through when immh=0 - might be another instruction
-    }
-
-    // SSRA (vector, immediate) - signed shift right and accumulate
-    // 0 Q 0 0 1 1 1 1 0 immh immb 0 0 0 1 0 1 Rn Rd  (U=0, opcode=00010)
-    // Mask: 0xbf80fc00, Value: 0x0f001400
-    // NOTE: Like SSHR, immh must be non-zero (immh=0 encodes other instructions)
-    if ((insn & 0xbf80fc00) == 0x0f001400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = 128 - ((immh << 3) | immb);
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = 64 - ((immh << 3) | immb);
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = 32 - ((immh << 3) | immb);
-            } else {
-                esize = 0;
-                shift = 16 - ((immh << 3) | immb);
-            }
-
-            gen(state, (unsigned long) gadget_ssra_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
     }
 
     // SRSHR (vector, immediate) - signed rounding shift right
@@ -4568,70 +4428,6 @@ static int gen_simd_fp(struct gen_state *state, uint32_t insn) {
                 gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
                 return 1;
             }
-        }
-    }
-
-    // SRI (vector, immediate) - shift right and insert
-    // 0 Q 1 01111 0 immh immb 01000 1 Rn Rd  (U=1, opcode=01000)
-    // Mask: 0xbf80fc00, Value: 0x2f004400
-    if ((insn & 0xbf80fc00) == 0x2f004400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = 128 - ((immh << 3) | immb);
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = 64 - ((immh << 3) | immb);
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = 32 - ((immh << 3) | immb);
-            } else {
-                esize = 0;
-                shift = 16 - ((immh << 3) | immb);
-            }
-
-            gen(state, (unsigned long) gadget_sri_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
-        }
-    }
-
-    // SLI (vector, immediate) - shift left and insert
-    // 0 Q 1 01111 0 immh immb 01010 1 Rn Rd  (U=1, opcode=01010)
-    // Mask: 0xbf80fc00, Value: 0x2f005400
-    if ((insn & 0xbf80fc00) == 0x2f005400) {
-        uint32_t immh = (insn >> 19) & 0xf;
-        if (immh != 0) {
-            uint32_t Q = (insn >> 30) & 1;
-            uint32_t immb = (insn >> 16) & 0x7;
-            uint32_t rd = insn & 0x1f;
-            uint32_t rn = (insn >> 5) & 0x1f;
-
-            uint32_t esize, shift;
-            if (immh & 0x8) {
-                esize = 3;
-                shift = ((immh << 3) | immb) - 64;
-            } else if (immh & 0x4) {
-                esize = 2;
-                shift = ((immh << 3) | immb) - 32;
-            } else if (immh & 0x2) {
-                esize = 1;
-                shift = ((immh << 3) | immb) - 16;
-            } else {
-                esize = 0;
-                shift = ((immh << 3) | immb) - 8;
-            }
-
-            gen(state, (unsigned long) gadget_sli_imm_vec);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24) | (Q << 28));
-            return 1;
         }
     }
 
@@ -6480,20 +6276,17 @@ skip_three_different:
 
     // PMULL: Polynomial Multiply Long
     // Pattern: 0 Q 00 1110 size 1 Rm 1110 00 Rn Rd
-    // PMULL (8B):  0x0e20e000  (Q=0, size=00)
-    // PMULL2 (16B): 0x4e20e000 (Q=1, size=00)
     // PMULL (1D):  0x0ee0e000  (Q=0, size=11)
     // PMULL2 (2D): 0x4ee0e000  (Q=1, size=11)
-    if ((insn & 0xbf20fc00) == 0x0e20e000) {
+    // (Those of bytes are in native.S.)
+    if ((insn & 0xbfe0fc00) == 0x0ee0e000) {
         uint32_t rd = insn & 0x1f;
         uint32_t rn = (insn >> 5) & 0x1f;
         uint32_t rm = (insn >> 16) & 0x1f;
         uint32_t Q = (insn >> 30) & 1;
-        uint32_t size = (insn >> 22) & 0x3;
-
 
         gen(state, (unsigned long) gadget_pmull);
-        gen(state, rd | (rn << 8) | (rm << 16) | (Q << 24) | (size << 26));
+        gen(state, rd | (rn << 8) | (rm << 16) | (Q << 24));
         return 1;
     }
 
@@ -6874,115 +6667,6 @@ skip_three_different:
         gen(state, (unsigned long) gadget);
         gen(state, rd | (rn << 8) | (sz << 16));
         return 1;
-    }
-
-    // SHL/SSHR/USHR (scalar, immediate) - Scalar shift by immediate
-    // Encoding: 01 U 11111 0 immh immb opcode Rn Rd
-    // SHL:  U=0, opcode=01010 (0x0a)
-    // SSHR: U=0, opcode=00000 (0x00)
-    // USHR: U=1, opcode=00000 (0x00)
-    // immh determines element size: 1xxx=64-bit, 01xx=32-bit, 001x=16-bit, 0001=8-bit
-    // Mask 0xdf800400 checks bits 31:30, 28:24, 23, 10 (fixed bits)
-    if ((insn & 0xdf800400) == 0x5f000400) {
-        uint32_t U = (insn >> 29) & 1;
-        uint32_t immh = (insn >> 19) & 0xf;
-        uint32_t immb = (insn >> 16) & 0x7;
-        uint32_t opcode = (insn >> 11) & 0x1f;
-        uint32_t rd = insn & 0x1f;
-        uint32_t rn = (insn >> 5) & 0x1f;
-
-        // Determine element size and shift amount from immh:immb
-        int esize = -1;
-        int shift = 0;
-        int immhb = (immh << 3) | immb;
-
-        if (immh & 0x8) {
-            esize = 3;  // 64-bit
-            shift = immhb - 64;  // For SHL: shift = immh:immb - 64
-        } else if (immh & 0x4) {
-            esize = 2;  // 32-bit
-            shift = immhb - 32;
-        } else if (immh & 0x2) {
-            esize = 1;  // 16-bit
-            shift = immhb - 16;
-        } else if (immh & 0x1) {
-            esize = 0;  // 8-bit
-            shift = immhb - 8;
-        }
-
-        if (esize < 0) {
-            gen_interrupt(state, INT_UNDEFINED);
-            return 0;
-        }
-
-        void *gadget = NULL;
-        if (U == 0 && opcode == 0x0a) {
-            // SHL (scalar)
-            gadget = gadget_shl_imm_scalar;
-        } else if (U == 0 && opcode == 0x00) {
-            // SSHR (scalar) - for SSHR, shift = (esize*8*2) - immh:immb
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_sshr_imm_scalar;
-        } else if (U == 1 && opcode == 0x00) {
-            // USHR (scalar)
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_ushr_imm_scalar;
-        } else if (U == 0 && opcode == 0x02) {
-            // SSRA (scalar) - signed shift right and accumulate
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_ssra_imm_scalar;
-        } else if (U == 1 && opcode == 0x02) {
-            // USRA (scalar) - unsigned shift right and accumulate
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_usra_imm_scalar;
-        } else if (U == 0 && opcode == 0x1c) {
-            // SCVTF (scalar, fixed-point) - signed int to FP
-            // fbits = (esize*2*8) - immh:immb
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_scvtf_fixpt_scalar;
-        } else if (U == 1 && opcode == 0x1c) {
-            // UCVTF (scalar, fixed-point) - unsigned int to FP
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_ucvtf_fixpt_scalar;
-        } else if (U == 0 && opcode == 0x1f) {
-            // FCVTZS (scalar, fixed-point) - FP to signed int, round toward zero
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_fcvtzs_fixpt_scalar;
-        } else if (U == 1 && opcode == 0x1f) {
-            // FCVTZU (scalar, fixed-point) - FP to unsigned int, round toward zero
-            if (esize == 3) shift = 128 - immhb;
-            else if (esize == 2) shift = 64 - immhb;
-            else if (esize == 1) shift = 32 - immhb;
-            else shift = 16 - immhb;
-            gadget = gadget_fcvtzu_fixpt_scalar;
-        }
-
-        if (gadget) {
-            gen(state, (unsigned long) gadget);
-            gen(state, rd | (rn << 8) | (shift << 16) | (esize << 24));
-            return 1;
-        }
     }
 
     // SIMD/FP instructions not implemented yet

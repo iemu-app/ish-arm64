@@ -101,6 +101,7 @@ corresponding gadget.
   - `control.S` — Branches, conditionals, fused compare-and-branch
   - `math.S` — Arithmetic, shifts, bit manipulation, NEON/SIMD
   - `crypto.S` — AES, SHA, CRC32 instructions
+  - `native.S` — vector and floating point instructions the host executes as they are
 
 **Design highlights:**
 - **Block chaining**: Sequential basic blocks link directly, skipping dispatch overhead
@@ -327,6 +328,7 @@ iSH/
 │           ├── control.S        # Branches, conditionals
 │           ├── math.S           # ALU, shifts, NEON/SIMD
 │           ├── crypto.S         # AES, SHA, PMULL, CRC32
+│           ├── native.S         # vector instructions the host does itself
 │           ├── bits.S           # Bitfield operations
 │           └── gadgets.h        # Register map, TLB macros
 ├── emu/

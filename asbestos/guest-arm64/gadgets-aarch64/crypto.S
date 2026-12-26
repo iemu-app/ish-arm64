@@ -789,8 +789,7 @@ sha512h2_soft:
     and x9, x8, #0x1f       // rd
     ubfx x10, x8, #8, #5    // rn
     ubfx x11, x8, #16, #5   // rm
-    ubfx x21, x8, #24, #1   // Q
-    ubfx x22, x8, #26, #2   // size
+    ubfx x16, x8, #24, #1   // Q
 
     add x12, _cpu, #CPU_fp
 
@@ -808,8 +807,7 @@ sha512h2_soft:
     add x1, x12, x1         // rn_ptr
     lsl x2, x11, #4
     add x2, x12, x2         // rm_ptr
-    mov w3, w21             // Q
-    mov w4, w22             // size
+    mov w3, w16             // Q
     bl NAME(pmull_helper)
     restore_c
 

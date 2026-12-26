@@ -93,6 +93,7 @@
   - `control.S` — 分支、条件、融合 compare-and-branch
   - `math.S` — 算术、移位、位操作、NEON/SIMD
   - `crypto.S` — AES、SHA、CRC32 指令
+  - `native.S` — 直接交給宿主執行的向量與浮點指令
 
 **设计亮点:**
 - **块链接**: 顺序基本块直接链接，跳过 dispatch 开销
@@ -317,6 +318,7 @@ iSH/
 │           ├── control.S        # 分支、条件
 │           ├── math.S           # ALU、移位、NEON/SIMD
 │           ├── crypto.S         # AES、SHA、PMULL、CRC32
+│           ├── native.S         # 由宿主直接執行的向量指令
 │           ├── bits.S           # 位域操作
 │           └── gadgets.h        # 寄存器映射、TLB 宏
 ├── emu/

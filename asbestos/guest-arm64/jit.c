@@ -34,6 +34,7 @@ static int fnmatch(const char *pattern, const char *name, int flags) { (void) fl
 #include "platform/platform.h"
 #include "platform/host_context_aarch64.h"
 #include "asbestos/guest-arm64/jit.h"
+#include "asbestos/guest-arm64/simd_native.h"
 #include "asbestos/guest-arm64/aot.h"
 #include "asbestos/asbestos.h"
 #include "emu/cpu.h"
@@ -873,6 +874,19 @@ static bool emit_simd(struct em *e, uint32_t x) {
     return true;
 }
 
+// What the gadgets have the host do as it is (gadgets-aarch64/native.S).
+static bool emit_simd_native(struct em *e, uint32_t x) {
+    enum { V_LOW = 2 };     // for Rm: of an element of a halfword it has four bits only
+    struct simd_native native;
+    if (!simd_native_find(x, &native)) return false;
+    vload(e, V_D, x & 31);
+    vload(e, V_N, (x >> 5) & 31);
+    if (native.rm_mask) vload(e, V_LOW, (int) ((x & native.rm_mask) >> 16));
+    put(e, (*native.at & ~0x3FFu) | (V_N << 5) | V_D);
+    vstore(e, V_D, x & 31);
+    return true;
+}
+
 // Scalar floating point (single and double): data processing with 1, 2 and 3
 // sources, fmov immediate, compares, conditional select / compare, and the
 // conversions to and from general registers. Like the gadgets, it runs under
@@ -1134,6 +1148,8 @@ static bool emit_insn(struct em *e, uint32_t x, uint64_t pc, unsigned spos, bool
     if ((x & 0x0E000000u) == 0x0E000000u && (x & 0x1F000000u) != 0x1F000000u && simd_on) {   // SIMD data processing
         if (emit_simd(e, x)) return !e->fail;
     }
+    if ((x & 0x0E000000u) == 0x0E000000u && simd_on && emit_simd_native(e, x))
+        return !e->fail;
     if ((x & 0x9F000000u) == 0x10000000u || (x & 0x9F000000u) == 0x90000000u) {   // adr / adrp
         int rd = x & 31;
         int64_t imm = sext(((x >> 5) & 0x7ffff) << 2 | ((x >> 29) & 3), 21);
